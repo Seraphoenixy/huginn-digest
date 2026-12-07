@@ -12,6 +12,7 @@ from config import Settings
 from integration.auth import hash_password
 from integration.cleanup import cleanup
 from integration.files import write_text
+from interaction.cli import main
 from interaction.web import create_app
 from orchestration.pipeline import ContentPipeline
 from orchestration.service import DailyService, day_of
@@ -88,6 +89,18 @@ class RetryLimitTests(unittest.TestCase):
         self.service.store.execute("UPDATE tasks SET status='failed',attempts=5 WHERE id=?",(self.task['id'],))
         self.service.retry(self.task['id'])
         self.assertEqual(self.service.store.task(self.task['id'])['status'],'queued')
+
+    def test_cli_retry_queues_only_the_failed_task_once(self):
+        task_id = self.task['id']
+        self.service.store.execute("UPDATE tasks SET status='failed',attempts=3 WHERE id=?", (task_id,))
+        self.service.enqueue('rss', {'url':'https://example.com/b','title':'待处理','published':time.time()})
+        other = next(row for row in self.service.store.query('SELECT * FROM tasks') if row['id'] != task_id)
+        with patch('interaction.cli.Settings', return_value=self.settings), patch('builtins.print'):
+            self.assertEqual(main(['retry', str(task_id)]), 0)
+            self.assertEqual(main(['retry', str(task_id)]), 1)
+        queued = self.service.store.task(task_id)
+        self.assertEqual((queued['status'], queued['attempts']), ('queued', 3))
+        self.assertEqual(self.service.store.task(other['id']), other)
 
     def test_task_state_reports_exhausted(self):
         self.service.store.execute("UPDATE tasks SET status='failed',attempts=10 WHERE id=?",(self.task['id'],))

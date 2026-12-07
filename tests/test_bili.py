@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 from config import Settings
@@ -96,6 +97,38 @@ class BiliTests(unittest.TestCase):
         source._populate_download_cookies(jar)
         self.assertEqual(len(list(jar)),0)
         source.session.close()
+
+    def test_download_logs_safe_diagnostics_for_wrapped_failure(self):
+        from yt_dlp.cookies import YoutubeDLCookieJar
+        from yt_dlp.networking import Response
+        from yt_dlp.networking.exceptions import HTTPError
+        from yt_dlp.utils import DownloadError, ExtractorError
+
+        response = Response(BytesIO(), 'https://example.com/private-url', {}, status=412)
+        http_error = HTTPError(response)
+        cases = (
+            ('HTTP 412', ExtractorError('private-response', cause=http_error)),
+            ('需要登录', ExtractorError('This video is only available for registered users. private-response')),
+            ('无法解析 B 站页面', ExtractorError('Unable to extract initial state. private-response')),
+            ('没有可用媒体格式', ExtractorError('Requested format is not available. private-response')),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source = BiliVideoSource(cookie='SESSDATA=private-session', download_cache_dir=directory)
+            self.addCleanup(source.session.close)
+            source._device_cookies_ready = True
+            for expected, cause in cases:
+                with self.subTest(expected=expected), patch('yt_dlp.YoutubeDL') as factory, \
+                        patch('integration.sources.bili.log') as log:
+                    downloader = factory.return_value.__enter__.return_value
+                    downloader.cookiejar = YoutubeDLCookieJar()
+                    downloader.download.side_effect = DownloadError('private-download', (type(cause), cause, None))
+                    with self.assertRaisesRegex(RuntimeError, '视频下载失败'):
+                        source.download_media('BV1Mbp76oESC', 2)
+                    (message,), _ = log.call_args
+                    self.assertIn('BV1Mbp76oESC 分P 2', message)
+                    self.assertIn(expected, message)
+                    self.assertIn('请求包含 SESSDATA：有', message)
+                    self.assertNotIn('private-', message)
 
 
 if __name__=='__main__':unittest.main()

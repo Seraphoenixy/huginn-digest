@@ -1081,7 +1081,7 @@ class DailyService:
         total_limit=self.settings.get('worker','max_total_attempts',10)
         if task['status']=='failed' and task['attempts']>=total_limit:
             raise ValueError(f'该任务已尝试 {task["attempts"]} 次，达到上限；请修正原因后重建该日日报')
-        self.store.retry(task_id)
+        return self.store.retry(task_id)
 
     def tick(self):
         """单轮调度；活动标签只描述实际执行的步骤，不在无事可做时声称正在检查。"""

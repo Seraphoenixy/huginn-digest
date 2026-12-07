@@ -295,9 +295,12 @@ class Store:
         原先重置attempts=0会让每次点击都重新获得完整的自动重试额度，
         等于无限重试；现在保留累计值，由worker.max_total_attempts兜底。
         """
-        self.execute("UPDATE tasks SET status='queued',available=0,error='',updated=? "
-                     "WHERE id=? AND status='failed' "
-                     'AND (source_id IS NULL OR source_id IN (SELECT id FROM sources))',(time.time(),task_id))
+        with self.connect() as db:
+            cursor = db.execute("UPDATE tasks SET status='queued',available=0,error='',updated=? "
+                                "WHERE id=? AND status='failed' "
+                                'AND (source_id IS NULL OR source_id IN (SELECT id FROM sources))',
+                                (time.time(), task_id))
+            return cursor.rowcount == 1
 
     def task_counts(self):
         rows=self.query('SELECT status,COUNT(*) AS count FROM tasks GROUP BY status')

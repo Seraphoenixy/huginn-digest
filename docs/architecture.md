@@ -89,6 +89,8 @@ B站Cookie由integration/bili_cookies.py的BiliSession统一管理：旧请求�
 
 云端模型地址要求HTTPS且无内嵌凭据；模型与ASR传输禁用重定向，避免上传正文或音频被重放至非预期地址；[Requests传输行为](https://requests.readthedocs.io/en/latest/user/quickstart/)见官方说明。B站下载器日志和视频详情错误使用固定脱敏信息，不回显远端响应或异常文本。
 
+B站分P下载失败时，运行日志包含BV号、分P、固定故障分类及可识别的HTTP状态码。日志中的SESSDATA存在状态来自下载器的CookieJar，请求携带凭据的状态与平台校验登录的结果分别判断。
+
 DailyService串行检查登录限速；Web启动入口关闭代理IP头自动信任。退出经DailyService撤销会话，SQLite的meta仅保存令牌SHA256摘要及撤销时间，跨进程重启生效，过期记录在退出时清理；不存会话原文或凭据。
 
 HTTP输入限制由interaction/request_limits.py的ASGI中间件在表单解析前执行：先检查Content-Length，再有上限地读取实际请求体，完整通过后才交给路由；缺失或低报长度、分块传输与multipart都计入相同字节上限，超限返回413。表单各字段通过FastAPI的max_length按解码后字符数校验，超限返回422；统一校验错误处理只输出固定提示，不回显输入值。模板maxlength仅提供输入辅助，服务端校验独立生效。阈值统一由config.py读取[web_limits]，旧配置缺段时回落默认值；业务门面及后台处理流程不变。
