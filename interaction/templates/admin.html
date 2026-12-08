@@ -32,11 +32,11 @@
 <div><h2 class="card__title">摘要与转写模型</h2></div>
 <div class="activity__model">
 <span class="state state--{{ 'ok' if llm.configured else 'warn' }}"><span class="state__dot" aria-hidden="true"></span>文本模型{{ '已配置' if llm.configured else '未配置 Key' }}</span>
-<span class="state state--{{ 'ok' if asr.configured else 'warn' }}"><span class="state__dot" aria-hidden="true"></span>转写{{ '已配置' if asr.configured else '未配置 Key' }}</span>
+<span class="state state--{{ 'ok' if asr.configured else 'warn' }}"><span class="state__dot" aria-hidden="true"></span>{% if asr.provider == 'local' %}本地转写{{ '文件已就绪' if asr.configured else '缺少文件' }}{% else %}云端转写{{ '已配置' if asr.configured else '未配置 Key' }}{% endif %}</span>
 {% if llm.error %}<span class="pill pill--danger">加载失败：{{ llm.error }}</span>{% elif llm.pending %}<span class="pill pill--muted">有变更待应用</span>{% endif %}
 </div>
 </div>
-{% if not asr.configured %}<p class="meta text-danger">未配置转写 Key：涉及视频的任务会在转写阶段失败。</p>{% endif %}
+{% if not asr.configured %}<p class="meta text-danger">{% if asr.provider == 'local' %}本地转写缺少{{ asr.missing }}，请检查 config.toml 中的路径。{% else %}未配置转写 Key，视频任务会在转写阶段失败。{% endif %}</p>{% endif %}
 <div class="model-list">
 <div class="model-row">
 <p class="model-row__name">摘要</p>
@@ -50,6 +50,9 @@
 </div>
 <div class="model-row">
 <p class="model-row__name">转写</p>
+{% if asr.provider == 'local' %}
+<p class="meta">{{ asr.model }} · 由 config.toml 配置 · 按需加载</p>
+{% else %}
 <form class="form-row" method="post" action="/admin/config/models" data-async>
 <input type="hidden" name="view" value="{{ view }}"><input type="hidden" name="token" value="{{ csrf }}">
 <input name="asr_base_url" value="{{ asr.base_url or '' }}" maxlength="{{ web_limits.target_chars }}" aria-label="转写接口地址" placeholder="接口地址">
@@ -57,6 +60,7 @@
 <input type="password" name="asr_key" maxlength="{{ web_limits.target_chars }}" autocomplete="new-password" aria-label="转写 Key" placeholder="{{ 'Key 已隐藏，留空保持不变' if asr.configured else 'Key 未配置，粘贴后保存' }}">
 <button class="btn btn--sm">保存</button>
 </form>
+{% endif %}
 </div>
 </div>
 <div class="card__foot">

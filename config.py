@@ -16,6 +16,7 @@ from orchestration.status import DEFAULT_TOPIC_ORDER
 ROOT = Path(__file__).resolve().parent
 APP_ROOT = Path(sys.executable).resolve().parent.parent if getattr(sys, 'frozen', False) else ROOT
 DEFAULT_ASR_ENDPOINT = 'https://api.siliconflow.cn/v1/audio/transcriptions'
+LOCAL_ASR_MODEL = 'Qwen3-ASR-0.6B-Q8_0'
 # 单次模型输出上限。默认值按“思考 token 先占额度”实测标定：纠错单次思考
 # 最高约 17000，旧值 16000 会在正文写出前就被耗尽，表现为返回空内容。
 DEFAULT_MAX_TOKENS = 32000
@@ -62,6 +63,46 @@ def parse_llm_config(values):
         raise ValueError('配置 llm.api_key 必须是字符串')
     return {'base_url':base_url,'model':model,'timeout':timeout,'chunk_chars':chunk_chars,
             'thinking_disabled':thinking_disabled,'max_tokens':max_tokens,'api_key':api_key}
+
+
+@dataclass(frozen=True)
+class LocalASRConfig:
+    executable: Path
+    model_file: Path
+    mmproj_file: Path
+    segment_seconds: int
+    context_size: int
+    startup_timeout: int
+    timeout: int
+    idle_seconds: int
+    threads: int
+
+    def missing_files(self):
+        return [label for label, path in (
+            ('运行时', self.executable), ('模型权重', self.model_file), ('音频投影', self.mmproj_file),
+        ) if not path.is_file()]
+
+
+def parse_local_asr_config(section, base_dir):
+    if not isinstance(section, dict):
+        raise ValueError('配置 [asr.local] 必须是表')
+    values = {}
+    for key in ('executable', 'model_file', 'mmproj_file'):
+        value = section.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f'配置 asr.local.{key} 必须是非空路径')
+        values[key] = (base_dir / value.strip()).resolve()
+    for key, default, minimum, maximum in (
+        ('segment_seconds', 60, 1, 1200), ('context_size', 2048, 1024, 65536),
+        ('startup_timeout', 90, 1, 300), ('timeout', 1800, 1, 3600),
+        ('idle_seconds', 60, 1, 3600), ('threads', 2, 1, 64),
+    ):
+        value = section.get(key, default)
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError(f'配置 asr.local.{key} 超出支持范围')
+        values[key] = value
+    return LocalASRConfig(**values)
+
 
 @dataclass
 class Settings:
@@ -151,13 +192,24 @@ class Settings:
         llm=parse_llm_config(self.values)
         self.llm_base_url=llm['base_url']
         self.llm_max_tokens=llm['max_tokens']
+        self.asr_provider = self.get('asr', 'provider', 'cloud')
+        if self.asr_provider not in ('cloud', 'local'):
+            raise ValueError('配置 asr.provider 必须是 cloud 或 local')
+        self.local_asr = None
+        if self.asr_provider == 'local':
+            self.local_asr = parse_local_asr_config(self.get('asr', 'local', {}), self.config_file.parent)
         value=self.get('asr','model','')
-        if not isinstance(value,str) or not value.strip():raise ValueError('配置 asr.model 必须是非空字符串')
+        if self.asr_provider == 'cloud' and (not isinstance(value,str) or not value.strip()):
+            raise ValueError('配置 asr.model 必须是非空字符串')
         raw_url=self.get('asr','base_url','')
         if raw_url is None:raw_url=''
-        if not isinstance(raw_url,str):raise ValueError('配置 asr.base_url 必须是非空HTTPS地址')
+        if self.asr_provider == 'cloud' and not isinstance(raw_url,str):
+            raise ValueError('配置 asr.base_url 必须是非空HTTPS地址')
         # 留空表示使用默认地址，避免旧配置升级后因为缺键而拒绝启动。
-        self.asr_base_url=parse_https_url('asr.base_url',raw_url.strip() or DEFAULT_ASR_ENDPOINT)
+        self.asr_base_url = (
+            parse_https_url('asr.base_url', raw_url.strip() or DEFAULT_ASR_ENDPOINT)
+            if self.asr_provider == 'cloud' else ''
+        )
         for key,default,minimum,maximum in [('chunk_chars',4000,1000,8000),('context_chars',600,0,2000)]:
             value=self.get('correction',key,default)
             if type(value) is not int or not minimum<=value<=maximum:raise ValueError(f'配置 correction.{key} 超出支持范围')

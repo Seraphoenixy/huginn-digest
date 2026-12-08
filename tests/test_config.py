@@ -7,6 +7,7 @@ from unittest.mock import patch
 from config import ROOT, Settings
 from orchestration.credentials import configure_credentials
 from integration.auth import verify_password
+from integration.config_file import save_values
 
 class ConfigTests(unittest.TestCase):
     def test_env_file_is_not_loaded(self):
@@ -76,3 +77,16 @@ class ConfigTests(unittest.TestCase):
             configure_credentials(result,'klmnopqrst')
             updated=Settings(config_file=path,data_dir=Path(directory)/'data')
             self.assertTrue(verify_password('klmnopqrst',updated.admin_hash))
+
+    def test_nested_section_is_created_atomically(self):
+        with tempfile.TemporaryDirectory() as directory,patch.dict(os.environ,{},clear=True):
+            path=Path(directory)/'config.toml'
+            template=(ROOT/'config.example.toml').read_text(encoding='utf-8')
+            template=template[:template.index('[asr.local]')]+template[template.index('[llm]'):]
+            path.write_text(template,encoding='utf-8')
+            before=tomllib.loads(path.read_text(encoding='utf-8'))
+            save_values(path,'asr.local',{'segment_seconds':45,'context_size':4096})
+            after=tomllib.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(after['asr']['local'],{'segment_seconds':45,'context_size':4096})
+            self.assertEqual(after['asr']['api_key'],before['asr']['api_key'])
+            self.assertEqual(after['llm'],before['llm'])

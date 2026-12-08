@@ -41,6 +41,8 @@ EVENT_GROUP_LABELS={'ok':'完成','started':'开始','failed':'失败'}
 
 # 只映射异常类型，不回显远端响应或异常正文；与流水线“阶段: 异常类型”的存储格式对应。
 ERROR_HINTS={
+    'LocalASRError':'本地转写失败，请查看阶段记录',
+    'LocalASRRequestError':'本地转写请求失败，请查看阶段记录',
     'CloudError':'云端模型调用失败',
     'BiliSourceError':'B站请求失败',
     'RequestsError':'网络请求失败',

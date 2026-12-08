@@ -1,5 +1,7 @@
+import re
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 from config import Settings
@@ -96,6 +98,87 @@ class BiliTests(unittest.TestCase):
         source._populate_download_cookies(jar)
         self.assertEqual(len(list(jar)),0)
         source.session.close()
+
+    def test_http_media_uses_bounded_ranges_without_changing_page_request(self):
+        from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.bilibili import BiliBiliIE
+        from yt_dlp.networking import Response
+        from yt_dlp.networking.exceptions import HTTPError
+
+        bvid = 'BV1Mbp76oESC'
+        page_url = f'https://www.bilibili.com/video/{bvid}?p=2'
+        media_url = 'https://cdn.bilivideo.com/fixture.m4a'
+        media = b'a' * (10 * 1024 * 1024) + b'b' * (1024 * 1024)
+        ranges = []
+
+        def extract(ie, url):
+            self.assertEqual(url, page_url)
+            self.assertEqual(ie._download_webpage(url, bvid), 'fixture page')
+            return {'id': bvid, 'title': 'fixture', 'formats': [
+                {'url': media_url, 'format_id': 'audio', 'ext': 'm4a', 'vcodec': 'none'},
+            ]}
+
+        def open_fixture(_downloader, request):
+            if request.url == page_url:
+                self.assertNotIn('Range', request.headers)
+                return Response(BytesIO(b'fixture page'), page_url, {})
+
+            self.assertEqual(request.url, media_url)
+            match = re.fullmatch(r'bytes=(\d+)-(\d+)', request.headers.get('Range', ''))
+            if match is None:
+                raise HTTPError(Response(BytesIO(), media_url, {}, status=567))
+            start, end = map(int, match.groups())
+            self.assertEqual(start, ranges[-1][1] + 1 if ranges else 0)
+            end = min(end, len(media) - 1)
+            ranges.append((start, end))
+            chunk = media[start:end + 1]
+            return Response(BytesIO(chunk), media_url, {
+                'Content-Length': str(len(chunk)),
+                'Content-Range': f'bytes {start}-{end}/{len(media)}',
+            }, status=206)
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = BiliVideoSource(download_cache_dir=directory)
+            self.addCleanup(source.session.close)
+            source._device_cookies_ready = True
+            with patch.object(BiliBiliIE, '_real_extract', extract), patch.object(YoutubeDL, 'urlopen', open_fixture):
+                path = Path(source.download_media(bvid, 2))
+            self.assertEqual(path.name, 'P2.m4a')
+            self.assertTrue(path.read_bytes() == media)
+            self.assertGreater(len(ranges), 1)
+            self.assertEqual(ranges[-1][1], len(media) - 1)
+
+    def test_download_logs_safe_diagnostics_for_wrapped_failure(self):
+        from yt_dlp.cookies import YoutubeDLCookieJar
+        from yt_dlp.networking import Response
+        from yt_dlp.networking.exceptions import HTTPError
+        from yt_dlp.utils import DownloadError, ExtractorError
+
+        response = Response(BytesIO(), 'https://example.com/private-url', {}, status=412)
+        http_error = HTTPError(response)
+        cases = (
+            ('HTTP 412', ExtractorError('private-response', cause=http_error)),
+            ('需要登录', ExtractorError('This video is only available for registered users. private-response')),
+            ('无法解析 B 站页面', ExtractorError('Unable to extract initial state. private-response')),
+            ('没有可用媒体格式', ExtractorError('Requested format is not available. private-response')),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source = BiliVideoSource(cookie='SESSDATA=private-session', download_cache_dir=directory)
+            self.addCleanup(source.session.close)
+            source._device_cookies_ready = True
+            for expected, cause in cases:
+                with self.subTest(expected=expected), patch('yt_dlp.YoutubeDL') as factory, \
+                        patch('integration.sources.bili.log') as log:
+                    downloader = factory.return_value.__enter__.return_value
+                    downloader.cookiejar = YoutubeDLCookieJar()
+                    downloader.download.side_effect = DownloadError('private-download', (type(cause), cause, None))
+                    with self.assertRaisesRegex(RuntimeError, '视频下载失败'):
+                        source.download_media('BV1Mbp76oESC', 2)
+                    (message,), _ = log.call_args
+                    self.assertIn('BV1Mbp76oESC 分P 2', message)
+                    self.assertIn(expected, message)
+                    self.assertIn('请求包含 SESSDATA：有', message)
+                    self.assertNotIn('private-', message)
 
 
 if __name__=='__main__':unittest.main()

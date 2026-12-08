@@ -11,7 +11,7 @@ from config import ROOT
 from integration.files import read_text, write_text
 from integration.sources.bili import BiliVideoSource, extract_bvid_from_url
 from integration.sources.rss import extract
-from model.asr import CloudASR
+from model.asr import LocalASRError, create_asr
 from model.text import TextModel
 from integration.http.llm import CloudError
 from integration.runtime_log import log
@@ -100,7 +100,7 @@ class ContentPipeline:
         self.settings, self.store = settings, store
         self.progress_callback=progress
         self.active_task=None
-        self.asr, self.llm = CloudASR(settings), TextModel(settings)
+        self.asr, self.llm = create_asr(settings), TextModel(settings)
         graph = StateGraph(State)
         for name in ('acquire','correct','summarize','finish'):
             graph.add_node(name,self.traced(name))
@@ -110,6 +110,9 @@ class ContentPipeline:
         graph.add_edge('summarize','finish')
         graph.add_edge('finish',END)
         self.graph = graph.compile()
+
+    def close(self):
+        self.asr.close()
 
     def report(self,stage,detail='',current=None,total=None):
         """向同进程运行状态上报进度；上报失败绝不能中断内容处理。"""
@@ -144,6 +147,7 @@ class ContentPipeline:
                 elapsed=time.perf_counter()-started
                 detail=f'耗时 {elapsed:.1f} 秒'
                 if isinstance(exc,SummaryValidationError):detail+='；'+exc.detail
+                if isinstance(exc, LocalASRError):detail+='；'+str(exc)
                 self.store.event(task_id,name,type(exc).__name__,detail)
                 log(f'任务 {task_id}：{label}失败（{type(exc).__name__}），{detail}')
                 raise

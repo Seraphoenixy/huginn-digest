@@ -2,7 +2,7 @@
 
 - 单向分层 interaction → orchestration → model / integration / knowledge。交互只调用 DailyService，不直接调用模型与采集器。
 - LangGraph硬依赖；正文落磁盘，不落state；任务范围严格绑定来源或指定视频。
-- 配置、HTTP、任务存储、发布唯一出口；远端不进本地模型守卫。首版不加载本地模型。
+- 配置、HTTP、任务存储、发布唯一出口；远端不进本地模型守卫。仅显式启用的本地 ASR 在转写时按需加载。
 - 所有设置统一经config.py读取config.toml；凭据可写本地config.toml，环境变量仅作为部署覆盖。不进代码/状态/日志/报告。禁止提交config.toml、.env、Cookie、data；只提交无凭据config.example.toml。
 - 只发布成功摘要；失败不清空日报；模型文本不作为HTML执行。
 - 修改后运行 python -m unittest discover -s tests -v；回归不联网、不加载模型。真实API必须显式授权。

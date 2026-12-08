@@ -26,7 +26,11 @@ def save_values(path,section,values):
     if match:text=text[:match.start('body')]+body+'\n'+text[match.end('body'):]
     else:text=text.rstrip()+'\n\n['+section+']\n'+body
     expected={k:(dict(v) if isinstance(v,dict) else v) for k,v in before.items()}
-    expected.setdefault(section,{}).update(replacements)
+    target=expected
+    parts=section.split('.')
+    for part in parts[:-1]:
+        target=target.setdefault(part,{})
+    target.setdefault(parts[-1],{}).update(replacements)
     if tomllib.loads(text)!=expected:raise ValueError('配置写入校验失败，原文件保留')
     write_text(path,text)
     path.chmod(0o600)

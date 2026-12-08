@@ -31,6 +31,49 @@ class _DownloadLogger:
     def error(self, message):pass
 
 
+def _download_failure(exc):
+    """只从下载器异常提取固定分类与 HTTP 状态码。"""
+    from yt_dlp.networking.exceptions import HTTPError, TransportError
+    from yt_dlp.utils import DownloadError, ExtractorError, GeoRestrictedError
+
+    seen = set()
+    category = '下载器异常'
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, HTTPError) and type(exc.status) is int and 400 <= exc.status <= 599:
+            return f'HTTP {exc.status}'
+        if isinstance(exc, GeoRestrictedError):
+            return '地区限制'
+        if isinstance(exc, (TransportError, TimeoutError, ConnectionError)):
+            return '网络传输失败'
+        if isinstance(exc, OSError):
+            return '本地文件操作失败'
+        if isinstance(exc, (DownloadError, ExtractorError)):
+            message = exc.orig_msg if isinstance(exc, ExtractorError) else str(exc)
+            status = re.search(r'\bHTTP Error ([45][0-9]{2})\b', message)
+            if status:
+                return f'HTTP {status.group(1)}'
+            message = message.lower()
+            for markers, label in (
+                (('only available for registered users', 'login required', '需要登录'), '需要登录'),
+                (('only available for premium members', 'supporter-only video'), '需要付费权限'),
+                (('exceeded the rate limit', 'request is rejected by server (352)'), '请求受限'),
+                (('requested format is not available', 'no video formats found'), '没有可用媒体格式'),
+                (('unable to extract initial state',), '无法解析 B 站页面'),
+            ):
+                if any(marker in message for marker in markers):
+                    return label
+            if isinstance(exc, ExtractorError):
+                category = '视频提取失败'
+            cause = getattr(exc, 'cause', None)
+            if cause is None and exc.exc_info:
+                cause = exc.exc_info[1]
+        else:
+            cause = None
+        exc = cause or exc.__cause__ or exc.__context__
+    return category
+
+
 class BiliSourceError(RuntimeError):
     """固定、脱敏的来源错误，禁止将失败伪装成空投稿列表。"""
 
@@ -412,22 +455,29 @@ class BiliVideoSource:
             'logger': _DownloadLogger(),
             'no_warnings': True,
             'noplaylist': True,
+            # 通过下载器为媒体请求生成带起止位置的 Range，B站页面和 API 请求不受影响。
+            'http_chunk_size': 10 * 1024 * 1024,
             'concurrent_fragment_downloads': 1,
             'retries': 3,
             'socket_timeout': 30,
         }
 
+        session_cookie = '未知'
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 self._populate_download_cookies(ydl.cookiejar)
+                cookie_header = ydl.cookiejar.get_cookie_header(url) or ''
+                session_cookie = '有' if re.search(r'(?:^|;\s*)SESSDATA=[^;]+', cookie_header) else '无'
                 from integration.media import system_media_environment
                 with system_media_environment():
                     ydl.download([url])
-        except Exception:
+        except Exception as exc:
+            log(f'B站下载：{bvid} 分P {page_num} 失败，{_download_failure(exc)}，请求包含 SESSDATA：{session_cookie}')
             raise RuntimeError("视频下载失败，请检查网络或登录状态") from None
 
         media_path = self._find_downloaded_file(page_dir, f"P{page_num}")
         if not media_path:
+            log(f'B站下载：{bvid} 分P {page_num} 失败，下载结束后无完整媒体文件，请求包含 SESSDATA：{session_cookie}')
             raise RuntimeError("下载完成但未找到产物文件")
         return media_path
 

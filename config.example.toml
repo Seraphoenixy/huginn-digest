@@ -55,12 +55,27 @@ min_length_ratio = 0.75
 
 [asr]
 api_key = ""
+provider = "cloud"
 model = "XingChenAGI/XingChenASR-V3.2"
 # 转写接口地址，需兼容 OpenAI 转写协议的 HTTPS 端点；留空使用默认的硅基流动地址。
 base_url = ""
 # 其他：XingChenAGI/XingChenASR-V3.2-Ultra、XingChenAGI/XingChenGSR-V1.0、FunAudioLLM/SenseVoiceSmall
 segment_seconds = 600
 timeout = 300
+
+# 启用本地转写时设置 provider = "local"。相对路径以外置配置文件所在目录为准。
+[asr.local]
+executable = "asr/runtime/llama-server"
+model_file = "asr/Qwen3-ASR-0.6B-Q8_0.gguf"
+mmproj_file = "asr/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"
+# CPU 与 2 GiB 内存上限下的保守组合；上下文和分片须同时调整并复测内存。
+segment_seconds = 60
+context_size = 2048
+startup_timeout = 90
+timeout = 1800
+idle_seconds = 60
+threads = 2
+
 [llm]
 api_key = ""
 base_url = "https://ark.cn-beijing.volces.com/api/plan/v3"

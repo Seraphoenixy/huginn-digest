@@ -6,8 +6,8 @@
 |---|---|---|
 | integration/sources/bili.py | 同路径 | 迁移复用，向实例显式传缓存路径及Cookie文件；投稿失败改为脱敏异常，不用旧config |
 | integration/http/siliconflow_asr.py | 同路径 | 复用超时、三次重试、错误脱敏 |
-| integration/media.py | integration/media.py | 保留16kHz单声道600秒分片，去除Windows路径依赖，探测失败明确报错 |
-| model/asr/siliconflow.py | model/asr.py | 复用串行分片上传，云端适配，不加载本地权重 |
+| integration/media.py | integration/media.py | 复用系统 FFmpeg，按转写后端的分片时长生成 16 kHz 单声道 WAV |
+| model/asr/siliconflow.py | model/asr.py | 复用串行音频分片，按配置选择云端或本地转写 |
 | LangGraph流水线 | orchestration/pipeline.py | 硬依赖，只走图；获取→纠错→摘要→发布 |
 | OpenAI兼容调用 | integration/http/llm.py | 保留集中传输，增加显式关闭思考、finish_reason校验，禁止空正文冒充成功 |
 | checkpoint / manifest | integration/store.py | SQLite持久任务状态为唯一进度源，文件产物按步骤复用；无第二份LangGraph检查点 |
@@ -15,6 +15,8 @@
 | pywebview | interaction/web.py | 替换为Linux HTTP服务，浏览器只调用编排门面 |
 
 订阅发现与处理分离。单视频任务不访问UP主列表。Worker持有进程锁，持久任务原子认领；意外退出后重置running，已经落盘的步骤继续复用。正文存储边界遵循AGENTS。
+
+`model/asr.py` 在获取正文阶段选择转写后端。启用本地转写时，`integration/http/local_asr.py` 负责启动只监听回环地址的 CPU 子进程，验证模型就绪，并串行提交分片。一个分 P 的全部分片使用同一进程，后续分 P 可在空闲期限内继续复用。空闲到期、请求异常或后台退出会回收进程。本地请求使用多模态聊天格式，按实际音频时长、13.2 token/秒的音频提示口径及生成预留计算 `max_tokens`；配置分片超过上下文预算时先收紧，输出触及额度时失败并重试。分 P 完整转写后才写入任务目录，已完成的分 P 在重试时复用。响应清理统一移除语言检测前缀和 `<asr_text>` 标签；空分片记录警告并继续其他分片。子进程标准输出与错误输出进入有界缓冲区，加载失败时记录尾部日志并遮盖临时 API Key。任务事件记录固定的加载或转写错误，日志记录分片数量与耗时。
 
 公开页面仅显示已发布摘要和来源链接。原始转写、纠错稿、任务错误和Cookie不公开。公开摘要JSON为后续导航预览准备；Nav_page首版只跳转，不依赖日报可用性。
 
@@ -88,6 +90,8 @@ B站Cookie由integration/bili_cookies.py的BiliSession统一管理：旧请求�
 公开抓取在integration/http/public.py集中完成：每次建立连接时解析并检查全部地址，直接连接已检查的sockaddr，保留原主机名用于Host、TLS SNI和证书验证，避免检查后再次解析导致DNS重绑定；禁用环境代理并逐次验证重定向。该适配器只应用于RSS/正文，不携带模型Key或B站Cookie。
 
 云端模型地址要求HTTPS且无内嵌凭据；模型与ASR传输禁用重定向，避免上传正文或音频被重放至非预期地址；[Requests传输行为](https://requests.readthedocs.io/en/latest/user/quickstart/)见官方说明。B站下载器日志和视频详情错误使用固定脱敏信息，不回显远端响应或异常文本。
+
+B站分P下载失败时，运行日志包含BV号、分P、固定故障分类及可识别的HTTP状态码。日志中的SESSDATA存在状态来自下载器的CookieJar，请求携带凭据的状态与平台校验登录的结果分别判断。
 
 DailyService串行检查登录限速；Web启动入口关闭代理IP头自动信任。退出经DailyService撤销会话，SQLite的meta仅保存令牌SHA256摘要及撤销时间，跨进程重启生效，过期记录在退出时清理；不存会话原文或凭据。
 

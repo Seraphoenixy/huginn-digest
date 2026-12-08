@@ -91,7 +91,22 @@ class DailyService:
             self.check_media_tools()
         from integration.runtime_check import check_runtime
         self._ensure_pipeline()
-        return ['LangGraph：可用'] + check_runtime(self.settings, media=media)
+        results = ['LangGraph：可用'] + check_runtime(self.settings, media=media)
+        if self.settings.local_asr is not None:
+            missing = self.settings.local_asr.missing_files()
+            results.append('本地 ASR：' + ('缺少' + '、'.join(missing) if missing else '运行时和权重文件已就绪'))
+        return results
+
+    def check_local_asr(self, path):
+        if self.settings.local_asr is None:
+            return '本地 ASR 未启用，请在 config.toml 选择本地后端'
+        asr = self._ensure_pipeline().asr
+        started = time.perf_counter()
+        try:
+            text = asr.transcribe(path)
+            return f'本地 ASR：转写完成，返回 {len(text)} 字，耗时 {time.perf_counter()-started:.1f} 秒'
+        finally:
+            asr.close()
 
     def check_media_tools(self, required=True):
         from integration.media import check_media_tools, MediaToolsError
@@ -218,7 +233,11 @@ class DailyService:
                         stop_event.wait(self.settings.get('worker','idle_seconds',5))
                 log('后台已停止；未完成任务将在下次启动时恢复')
         finally:
-            self.runtime.stop()
+            try:
+                if self.pipeline is not None:
+                    self.pipeline.close()
+            finally:
+                self.runtime.stop()
 
     def add_source(self,kind,target,name):
         kind,target,name=self.normalize_source(kind,target,name)
@@ -282,6 +301,8 @@ class DailyService:
         llm_key=llm_key.strip();llm_base_url=llm_base_url.strip()
         llm_model=llm_model.strip();asr_key=asr_key.strip();asr_model=asr_model.strip()
         asr_base_url=asr_base_url.strip()
+        if self.settings.local_asr is not None and (asr_key or asr_model or asr_base_url):
+            raise ValueError('本地转写设置由 config.toml 读取')
         llm_patch={}
         if llm_base_url or llm_model:
             candidate=dict(self.settings.values.get('llm') or {})
@@ -961,18 +982,27 @@ class DailyService:
             job['total'],job['done']=total,done
             job['progress']=round(100*done/total) if total else None
         events=self.event_log(events_page)
+        local_asr = self.settings.local_asr
+        if local_asr is not None:
+            from config import LOCAL_ASR_MODEL
+            missing = local_asr.missing_files()
+            asr = {'provider': 'local', 'configured': not missing, 'model': LOCAL_ASR_MODEL,
+                   'missing': '、'.join(missing)}
+        else:
+            asr = {'provider': 'cloud', 'configured': bool(self.settings.asr_key),
+                   'model': self.settings.get('asr','model',''),
+                   'host': urlsplit(self.settings.asr_base_url).hostname or '',
+                   'base_url': self.settings.asr_base_url}
         return {'sources':self.store.sources(),'tasks':tasks,'task_counts':counts,'view':view,'day_filter':day or '',
                 'rebuilds':rebuilds,'active_rebuilds':self.store.active_rebuilds(),
                 'events':events['groups'],'events_page':events['page'],'events_pages':events['pages'],
                 'events_total':events['total'],'dates':self.dates(),
                 'tasks_page':task_page,'tasks_pages':task_pages,'tasks_total':total_tasks,
                 'worker_heartbeat':self.store.meta('heartbeat'),'activity':self.runtime.snapshot(),
-                'configured':{'asr':bool(self.settings.asr_key),'llm':bool(self.settings.llm_key)},
+                'configured':{'asr':asr['configured'],'llm':bool(self.settings.llm_key)},
                 # 地址与模型名按用户要求完整回显；密钥始终只回“是否配置”。
                 'llm':{**self.settings.llm_state(),'base_url':self.settings.llm_base_url},
-                'asr':{'configured':bool(self.settings.asr_key),'model':self.settings.get('asr','model',''),
-                       'host':urlsplit(self.settings.asr_base_url).hostname or '',
-                       'base_url':self.settings.asr_base_url},
+                'asr':asr,
                 'storage':self.storage_state(),'now':now}
 
     EVENT_PAGE_SIZE=20
@@ -1081,7 +1111,7 @@ class DailyService:
         total_limit=self.settings.get('worker','max_total_attempts',10)
         if task['status']=='failed' and task['attempts']>=total_limit:
             raise ValueError(f'该任务已尝试 {task["attempts"]} 次，达到上限；请修正原因后重建该日日报')
-        self.store.retry(task_id)
+        return self.store.retry(task_id)
 
     def tick(self):
         """单轮调度；活动标签只描述实际执行的步骤，不在无事可做时声称正在检查。"""

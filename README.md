@@ -38,6 +38,16 @@ python -m venv .venv
 
 一个应用进程同时提供网页和后台任务，访问http://127.0.0.1:8000。无需另开Worker窗口；serve为显式统一命令，web为兼容别名。视频处理仍需系统FFmpeg/FFprobe。按Ctrl+C停止，程序等待当前后台轮次结束、释放任务锁；强制结束时未完成任务下次恢复。默认配置与数据分别位于dist/config.toml、dist/data。
 
+## 本地视频转写
+
+在外置 `config.toml` 中设置 `[asr].provider = "local"`，并填写 `[asr.local]` 中的运行时、主权重和音频投影路径。相对路径以配置文件目录为基准。在 Windows 上把运行时路径指向 `llama-server.exe`。使用 CPU 版运行时，并保留同一发行包中的动态库。 [llama.cpp b13045](https://github.com/ggml-org/llama.cpp/releases/tag/b13045)
+
+下载 `Qwen3-ASR-0.6B-Q8_0.gguf` 和 `mmproj-Qwen3-ASR-0.6B-Q8_0.gguf`，放在应用发行包之外。服务账号需要读取权重和执行运行时的权限。模型和运行时由部署时提供。 [Q8_0 权重文件](https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/tree/b98bf43)
+
+本地转写通过多模态聊天接口提交 WAV，并按实际分片时长从 `context_size` 反推 `max_tokens`；分片超过上下文预算时会自动收紧，输出触及额度时返回明确错误。默认 `60` 秒分片和 `2048` 上下文面向当前 2 GiB CPU 服务，修改两者后需复测内存和长音频完整性。
+
+重启前用 `doctor --media` 检查 FFmpeg 和模型文件，或用 `doctor --media --asr-audio /path/to/sample.wav` 运行一次本地转写并查看字符数和耗时。首个视频转写时启动模型，最后一次转写结束后的空闲期限由 `[asr.local].idle_seconds` 控制，单次转写超时由 `[asr.local].timeout` 控制。本地模式在管理页显示文件就绪状态，并沿用任务的自动重试和手动重试。本地转写与摘要和校对的 `[llm]` 配置独立。选择 `provider = "cloud"` 可使用云端转写。
+
 ## Linux可执行程序部署（推荐）
 
 生产服务器无需安装Python、pip或虚拟环境。发行包是PyInstaller目录包，目标为x86_64、glibc Linux；当前构建基线Ubuntu22.04，不支持Alpine/musl或ARM。系统仍需FFmpeg/FFprobe和CA证书。不要只复制huginn-digest一个文件，必须保留完整app目录及符号链接。
@@ -195,6 +205,8 @@ Cookie文件首次仍可粘贴单行请求头；运行后，采集器使用Cooki
 确认刷新会使被替换的旧登录凭据失效；如果与日常浏览器共用同一登录，浏览器也可能需要重新登录，浏览器自行续期也可能让程序副本失效。建议使用独立登录会话供后台使用。已过期、被注销或被强制下线的登录态，仍可能需要重新导入配套凭据；续期不能保证绕过风控。
 
 ## 后台运行日志
+
+服务端可运行 `app/huginn-digest --config /opt/huginn-digest/config.toml retry TASK_ID`，将一条失败任务重新排队，由已运行的后台线程处理。
 
 Worker终端按北京时间打印启动/恢复任务数、来源检查与分页、候选/入队数量、任务尝试次数、下载分P、ASR分片上传与返回字数、纠错与摘要分段、降级、失败重试和日报发布。各阶段打印耗时并即时刷新；空闲等待仅在进入等待状态时打印一次，不每5秒刷屏。长时间云端请求会先打印正在等待对应阶段，完成或超时后继续打印。日志不打印正文、请求头、Cookie值或密钥。修改后需重启Worker；systemd下通过journalctl查看。
 
